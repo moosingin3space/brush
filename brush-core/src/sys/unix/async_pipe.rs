@@ -5,10 +5,12 @@ use std::os::unix::io::OwnedFd;
 
 use tokio::net::unix::pipe;
 
+use crate::sys;
+
 pub(crate) struct AsyncPipeReader(pipe::Receiver);
 
 impl AsyncPipeReader {
-    pub(crate) fn new(reader: std::io::PipeReader) -> io::Result<Self> {
+    pub(crate) fn new(reader: sys::pipes::PipeReader) -> io::Result<Self> {
         Ok(Self(pipe::Receiver::from_file(std::fs::File::from(
             OwnedFd::from(reader),
         ))?))

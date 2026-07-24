@@ -49,9 +49,9 @@ pub enum OpenFile {
     /// A file open for reading or writing.
     File(Arc<std::fs::File>),
     /// A read end of a pipe.
-    PipeReader(Arc<std::io::PipeReader>),
+    PipeReader(Arc<sys::pipes::PipeReader>),
     /// A write end of a pipe.
-    PipeWriter(Arc<std::io::PipeWriter>),
+    PipeWriter(Arc<sys::pipes::PipeWriter>),
     /// A custom stream.
     Stream(Box<dyn Stream>),
 }
@@ -217,14 +217,14 @@ impl From<std::fs::File> for OpenFile {
     }
 }
 
-impl From<std::io::PipeReader> for OpenFile {
-    fn from(reader: std::io::PipeReader) -> Self {
+impl From<sys::pipes::PipeReader> for OpenFile {
+    fn from(reader: sys::pipes::PipeReader) -> Self {
         Self::PipeReader(Arc::new(reader))
     }
 }
 
-impl From<std::io::PipeWriter> for OpenFile {
-    fn from(writer: std::io::PipeWriter) -> Self {
+impl From<sys::pipes::PipeWriter> for OpenFile {
+    fn from(writer: sys::pipes::PipeWriter) -> Self {
         Self::PipeWriter(Arc::new(writer))
     }
 }

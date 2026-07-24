@@ -266,7 +266,7 @@ fn shim_execute<SE: ShellExtensions>(
 /// dispatch happens via `context.command_name` at execution time.
 fn shim_registration<SE: ShellExtensions>() -> Registration<SE> {
     Registration {
-        execute_func: shim_execute::<SE>,
+        execute_func: std::sync::Arc::new(shim_execute::<SE>),
         content_func: shim_content,
         disabled: false,
         special_builtin: false,

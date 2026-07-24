@@ -433,13 +433,14 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     ) -> Result<ExecutionSpawnResult, error::Error> {
         match self.shell {
             ShellForCommand::OwnedShell { target, .. } => {
-                Ok(Self::execute_via_builtin_in_owned_shell(
+                Self::execute_via_builtin_in_owned_shell(
                     *target,
                     self.params,
                     builtin,
                     self.command_name,
                     self.args,
-                ))
+                )
+                .await
             }
             ShellForCommand::ParentShell(..) => {
                 self.execute_via_builtin_in_parent_shell(builtin).await
@@ -447,31 +448,48 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         }
     }
 
-    fn execute_via_builtin_in_owned_shell(
-        mut shell: Shell<SE>,
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(
+            clippy::unused_async,
+            reason = "the await is on the wasm path only; the signature is kept uniform"
+        )
+    )]
+    async fn execute_via_builtin_in_owned_shell(
+        shell: Shell<SE>,
         params: ExecutionParameters,
         builtin: builtins::Registration<SE>,
         command_name: String,
         args: Vec<CommandArg>,
-    ) -> ExecutionSpawnResult {
+    ) -> Result<ExecutionSpawnResult, error::Error> {
         let last_arg = Self::take_last_arg(&args);
-        let join_handle = tokio::task::spawn_blocking(move || {
-            let cmd_context = ExecutionContext {
-                shell: &mut shell,
-                command_name,
-                params,
-            };
+        let run = run_builtin_in_owned_shell(shell, params, builtin, command_name, args, last_arg);
 
-            let rt = tokio::runtime::Handle::current();
-            let result = rt.block_on(execute_builtin_command(&builtin, cmd_context, args));
+        // Builtins do synchronous I/O, so one that fills a pipe would block
+        // the thread it runs on until the far end is drained. Keep those on
+        // the blocking pool: if a builtin blocked the executor instead, the
+        // task reading the other end of the pipe could never run, which is the
+        // deadlock fixed in #748 and generalized to pipelines in #810.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let join_handle = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(run)
+            });
+            Ok(ExecutionSpawnResult::StartedTask(join_handle))
+        }
 
-            // Update $_ after command execution.
-            shell.update_last_arg_variable(last_arg);
-
-            result
-        });
-
-        ExecutionSpawnResult::StartedTask(join_handle)
+        // wasm has no blocking pool, and no threads to run a concurrent stage
+        // on. Run the builtin to completion right here instead: within a
+        // pipeline this drains the whole stage into the next pipe's in-memory
+        // buffer before the following stage starts, so a downstream builtin
+        // reading synchronously always sees a complete input and a closed
+        // write end rather than an empty, still-open pipe. The tradeoff is
+        // that pipeline stages do not run concurrently on wasm; unbounded
+        // streaming pipelines are unsupported there.
+        #[cfg(target_family = "wasm")]
+        {
+            Ok(ExecutionSpawnResult::Completed(run.await?))
+        }
     }
 
     async fn execute_via_builtin_in_parent_shell(
@@ -673,6 +691,32 @@ pub(crate) fn execute_external_command(
             }
         }
     }
+}
+
+/// Runs a builtin against a shell owned by the caller, then records `$_`.
+///
+/// Shared by both strategies in [`SimpleCommand::execute_via_builtin_in_owned_shell`]
+/// so that the choice between them is only about *where* the work runs.
+async fn run_builtin_in_owned_shell<SE: extensions::ShellExtensions>(
+    mut shell: Shell<SE>,
+    params: ExecutionParameters,
+    builtin: builtins::Registration<SE>,
+    command_name: String,
+    args: Vec<CommandArg>,
+    last_arg: Option<String>,
+) -> Result<ExecutionResult, error::Error> {
+    let cmd_context = ExecutionContext {
+        shell: &mut shell,
+        command_name,
+        params,
+    };
+
+    let result = execute_builtin_command(&builtin, cmd_context, args).await;
+
+    // Update $_ after command execution.
+    shell.update_last_arg_variable(last_arg);
+
+    result
 }
 
 async fn execute_builtin_command<SE: extensions::ShellExtensions>(

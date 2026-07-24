@@ -27,6 +27,7 @@ pub mod tokio_process;
 
 pub mod fs;
 pub mod mempipe;
+pub mod time;
 
 pub use platform::async_pipe;
 pub use platform::commands;

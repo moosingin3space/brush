@@ -260,7 +260,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             completion_config: completion::Config::default(),
             builtins: HashMap::default(),
             program_location_cache: pathcache::PathCache::default(),
-            last_stopwatch_time: std::time::SystemTime::now(),
+            last_stopwatch_time: crate::sys::time::now(),
             last_stopwatch_offset: 0,
             parser_impl: crate::parser::ParserImpl::default(),
             key_bindings: None,

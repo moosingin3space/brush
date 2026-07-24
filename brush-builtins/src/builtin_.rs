@@ -33,11 +33,18 @@ impl builtins::Command for BuiltinCommand {
 
         let builtin_name = args[0].to_string();
 
-        if let Some(builtin) = context.shell.builtins().get(&builtin_name)
-            && !builtin.disabled
-        {
+        // Clone the executor out of the registry so the borrow of `context`
+        // ends before `context` is moved into the call below.
+        let execute = context
+            .shell
+            .builtins()
+            .get(&builtin_name)
+            .filter(|builtin| !builtin.disabled)
+            .map(|builtin| builtin.execute_func.clone());
+
+        if let Some(execute) = execute {
             context.command_name = builtin_name;
-            (builtin.execute_func)(context, args).await
+            execute(context, args).await
         } else {
             Err(brush_core::ErrorKind::BuiltinNotFound(builtin_name).into())
         }

@@ -6,18 +6,25 @@ use std::io::Write;
 
 use crate::{BuiltinError, CommandArg, commands, error, extensions, results};
 
-/// Type of a function implementing a built-in command.
+/// A function implementing a built-in command.
+///
+/// Held behind an [`Arc`] so a registration can carry a closure that captures
+/// state, not only a bare `fn`. Plain `fn` executors still coerce into it; use
+/// [`closure_builtin`] to register one that captures its environment.
 ///
 /// # Arguments
 ///
 /// * The context in which the command is being executed.
 /// * The arguments to the command.
 #[allow(type_alias_bounds)]
-pub type CommandExecuteFunc<SE: extensions::ShellExtensions> =
-    fn(
-        commands::ExecutionContext<'_, SE>,
-        Vec<commands::CommandArg>,
-    ) -> BoxFuture<'_, Result<results::ExecutionResult, error::Error>>;
+pub type CommandExecuteFunc<SE: extensions::ShellExtensions> = std::sync::Arc<
+    dyn for<'a> Fn(
+            commands::ExecutionContext<'a, SE>,
+            Vec<commands::CommandArg>,
+        ) -> BoxFuture<'a, Result<results::ExecutionResult, error::Error>>
+        + Send
+        + Sync,
+>;
 
 /// Type of a function to retrieve help content for a built-in command.
 ///
@@ -169,7 +176,7 @@ pub struct Registration<SE: extensions::ShellExtensions> {
 impl<SE: extensions::ShellExtensions> Registration<SE> {
     /// Updates the given registration to mark it for a special builtin.
     #[must_use]
-    pub const fn special(self) -> Self {
+    pub fn special(self) -> Self {
         Self {
             special_builtin: true,
             ..self
@@ -374,10 +381,10 @@ pub trait SimpleCommand {
 
 /// Returns a built-in command registration, given an implementation of the
 /// `SimpleCommand` trait.
-pub fn simple_builtin<B: SimpleCommand + Send + Sync, SE: extensions::ShellExtensions>()
+pub fn simple_builtin<B: SimpleCommand + Send + Sync + 'static, SE: extensions::ShellExtensions>()
 -> Registration<SE> {
     Registration {
-        execute_func: exec_simple_builtin::<B, SE>,
+        execute_func: std::sync::Arc::new(exec_simple_builtin::<B, SE>),
         content_func: B::get_content,
         disabled: false,
         special_builtin: false,
@@ -387,9 +394,10 @@ pub fn simple_builtin<B: SimpleCommand + Send + Sync, SE: extensions::ShellExten
 
 /// Returns a built-in command registration, given an implementation of the
 /// `Command` trait.
-pub fn builtin<B: Command + Send + Sync, SE: extensions::ShellExtensions>() -> Registration<SE> {
+pub fn builtin<B: Command + Send + Sync + 'static, SE: extensions::ShellExtensions>()
+-> Registration<SE> {
     Registration {
-        execute_func: exec_builtin::<B, SE>,
+        execute_func: std::sync::Arc::new(exec_builtin::<B, SE>),
         content_func: get_builtin_content::<B>,
         disabled: false,
         special_builtin: false,
@@ -400,10 +408,12 @@ pub fn builtin<B: Command + Send + Sync, SE: extensions::ShellExtensions>() -> R
 /// Returns a built-in command registration, given an implementation of the
 /// `DeclarationCommand` trait. Used for select commands that can take parsed
 /// declarations as arguments.
-pub fn decl_builtin<B: DeclarationCommand + Send + Sync, SE: extensions::ShellExtensions>()
--> Registration<SE> {
+pub fn decl_builtin<
+    B: DeclarationCommand + Send + Sync + 'static,
+    SE: extensions::ShellExtensions,
+>() -> Registration<SE> {
     Registration {
-        execute_func: exec_declaration_builtin::<B, SE>,
+        execute_func: std::sync::Arc::new(exec_declaration_builtin::<B, SE>),
         content_func: get_builtin_content::<B>,
         disabled: false,
         special_builtin: false,
@@ -419,16 +429,69 @@ pub fn decl_builtin<B: DeclarationCommand + Send + Sync, SE: extensions::ShellEx
 /// via `set_declarations`. This is primarily only expected to be used with
 /// select builtin commands that wrap other builtins (e.g., "builtin").
 pub fn raw_arg_builtin<
-    B: DeclarationCommand + Default + Send + Sync,
+    B: DeclarationCommand + Default + Send + Sync + 'static,
     SE: extensions::ShellExtensions,
 >() -> Registration<SE> {
     Registration {
-        execute_func: exec_raw_arg_builtin::<B, SE>,
+        execute_func: std::sync::Arc::new(exec_raw_arg_builtin::<B, SE>),
         content_func: get_builtin_content::<B>,
         disabled: false,
         special_builtin: false,
         declaration_builtin: true,
     }
+}
+
+/// Returns a built-in command registration from a closure.
+///
+/// Unlike the trait-based constructors, the executor may capture state from
+/// its environment (a handle to a host resource, a shared counter, and so on),
+/// since registrations now hold their executor behind an [`Arc`]. The closure
+/// receives the same arguments a `fn`-based builtin would.
+///
+/// The registration carries only minimal help content; callers that need rich
+/// `help`/usage output should construct a [`Registration`] directly with a
+/// suitable `content_func`.
+///
+/// # Arguments
+///
+/// * `execute` - The closure implementing the builtin.
+pub fn closure_builtin<SE, F>(execute: F) -> Registration<SE>
+where
+    SE: extensions::ShellExtensions,
+    F: for<'a> Fn(
+            commands::ExecutionContext<'a, SE>,
+            Vec<commands::CommandArg>,
+        ) -> BoxFuture<'a, Result<results::ExecutionResult, error::Error>>
+        + Send
+        + Sync
+        + 'static,
+{
+    Registration {
+        execute_func: std::sync::Arc::new(execute),
+        content_func: get_closure_builtin_content,
+        disabled: false,
+        special_builtin: false,
+        declaration_builtin: false,
+    }
+}
+
+/// Minimal help content for closure-based builtins, which have no clap command
+/// to describe. Reports just the command's name.
+#[expect(
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    reason = "signature must match the CommandContentFunc fn pointer type"
+)]
+fn get_closure_builtin_content(
+    name: &str,
+    content_type: ContentType,
+    _options: &ContentOptions,
+) -> Result<String, error::Error> {
+    Ok(match content_type {
+        ContentType::DetailedHelp | ContentType::ManPage => format!("{name}\n"),
+        ContentType::ShortUsage => format!("{name}: {name}\n"),
+        ContentType::ShortDescription => format!("{name}\n"),
+    })
 }
 
 fn get_builtin_content<T: Command + Send + Sync>(
@@ -569,4 +632,46 @@ async fn call_builtin(
         .map_err(|e| error::ErrorKind::BuiltinError(Box::new(e), builtin_name))?;
 
     Ok(result)
+}
+
+#[cfg(test)]
+#[expect(clippy::panic_in_result_fn)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::{Shell, SourceInfo};
+
+    /// A closure-based builtin can carry state captured from its environment,
+    /// and that state persists across separate invocations of the builtin.
+    #[tokio::test]
+    async fn closure_builtin_retains_captured_state() -> Result<(), error::Error> {
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let seen_by_builtin = Arc::clone(&calls);
+        let registration = closure_builtin(move |_context, _args| {
+            let seen_by_builtin = Arc::clone(&seen_by_builtin);
+            Box::pin(async move {
+                seen_by_builtin.fetch_add(1, Ordering::SeqCst);
+                Ok(results::ExecutionResult::success())
+            })
+        });
+
+        let mut shell = Shell::builder().build().await?;
+        shell.register_builtin("count_me", registration);
+
+        let params = shell.default_exec_params();
+        shell
+            .run_string(
+                "count_me; count_me; count_me",
+                &SourceInfo::default(),
+                &params,
+            )
+            .await?;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        Ok(())
+    }
 }

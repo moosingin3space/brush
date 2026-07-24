@@ -82,6 +82,7 @@ uzers = "0.12.2"
 [target.wasm32-unknown-unknown.dependencies]
 getrandom = { version = "0.4.2", features = ["wasm_js"] }
 uuid = { version = "1.23.1", features = ["js"] }
+web-time = "1.1.0"
 
 [dev-dependencies]
 anyhow = "1.0.102"

@@ -5,6 +5,7 @@ pub mod arithmetic;
 mod braceexpansion;
 pub mod builtins;
 pub mod callstack;
+pub mod caps;
 pub mod commands;
 pub mod completion;
 pub mod env;
@@ -50,6 +51,10 @@ pub mod parser {
     };
 }
 
+pub use caps::{
+    Capabilities, DirEntry, ExecDisposition, ExecRequest, Executor, FileSystem, FileType, Metadata,
+    NativeFileSystem, NoExecutor,
+};
 pub use commands::{CommandArg, ExecutionContext};
 pub use error::{BuiltinError, Error, ErrorKind};
 pub use extensions::ShellExtensions;

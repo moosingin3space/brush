@@ -159,11 +159,13 @@ impl Pattern {
     ///
     /// # Arguments
     ///
+    /// * `fs` - The filesystem to expand against.
     /// * `working_dir` - The current working directory, used for relative paths.
     /// * `path_filter` - Optionally provides a function that filters paths after expansion.
     #[expect(clippy::too_many_lines)]
     pub(crate) fn expand<PF>(
         &self,
+        fs: &dyn crate::caps::FileSystem,
         working_dir: &Path,
         path_filter: Option<&PF>,
         options: &FilenameExpansionOptions,
@@ -275,7 +277,7 @@ impl Pattern {
                     // bash. In particular this keeps dangling symlinks (which bash
                     // includes) while still rejecting a literal like `file/` whose
                     // trailing slash makes lstat fail with ENOTDIR for a regular file.
-                    p.symlink_metadata().is_ok()
+                    fs.symlink_metadata(p).is_ok()
                 });
                 continue;
             }
@@ -294,25 +296,24 @@ impl Pattern {
                 let allow_dot_files = !options.require_dot_in_pattern_to_match_dot_files
                     || subpattern_starts_with_dot;
 
-                let matches_dotfile_policy = |dir_entry: &std::fs::DirEntry| {
-                    !dir_entry.file_name().to_string_lossy().starts_with('.') || allow_dot_files
+                let matches_dotfile_policy = |dir_entry: &crate::caps::DirEntry| {
+                    !dir_entry.file_name.to_string_lossy().starts_with('.') || allow_dot_files
                 };
 
                 let regex = subpattern.to_regex(true, true)?;
-                let matches_regex = |dir_entry: &std::fs::DirEntry| {
+                let matches_regex = |dir_entry: &crate::caps::DirEntry| {
                     regex
-                        .is_match(dir_entry.file_name().to_string_lossy().as_ref())
+                        .is_match(dir_entry.file_name.to_string_lossy().as_ref())
                         .unwrap_or(false)
                 };
 
-                let mut matching_paths_in_dir: Vec<_> = current_path
-                    .read_dir()
-                    .map_or_else(|_| vec![], |dir| dir.into_iter().collect())
+                let mut matching_paths_in_dir: Vec<_> = fs
+                    .read_dir(&current_path)
+                    .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|result| result.ok())
                     .filter(matches_regex)
                     .filter(matches_dotfile_policy)
-                    .map(|entry| entry.path())
+                    .map(|entry| entry.path)
                     .collect();
 
                 matching_paths_in_dir.sort();
@@ -973,6 +974,7 @@ mod tests {
 
         let pattern = Pattern::from("sub/*.txt").set_extended_globbing(false);
         let result = pattern.expand::<fn(&Path) -> bool>(
+            &crate::caps::NativeFileSystem,
             scratch.path(),
             None,
             &FilenameExpansionOptions::default(),
@@ -1014,6 +1016,7 @@ mod tests {
 
         let pattern = Pattern::from(abs_pattern.as_str()).set_extended_globbing(false);
         let result = pattern.expand::<fn(&Path) -> bool>(
+            &crate::caps::NativeFileSystem,
             Path::new("/"),
             None,
             &FilenameExpansionOptions::default(),

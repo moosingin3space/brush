@@ -14,7 +14,7 @@ use sys::commands::{CommandExt, CommandFdInjectionExt, CommandFgControlExt};
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
-    Shell, ShellFd, builtins, commands, env, error, escape,
+    Shell, ShellFd, builtins, caps, commands, env, error, escape,
     extensions::{self, ShellExtensions},
     functions,
     interp::{self, Execute, ProcessGroupPolicy},
@@ -398,15 +398,19 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             // All else failed; if we were given path directories to search, try to look through
             // them for a matching executable. Otherwise, use our default search logic.
             let path = if let Some(path_dirs) = &self.path_dirs {
-                pathsearch::search_for_executable(path_dirs.iter(), self.command_name.as_str())
-                    .next()
+                pathsearch::search_for_executable(
+                    self.shell.filesystem(),
+                    path_dirs.iter(),
+                    self.command_name.as_str(),
+                )
+                .next()
             } else {
                 self.shell
                     .find_first_executable_in_path_using_cache(&self.command_name)
             };
 
             if let Some(path) = path {
-                self.execute_via_external(&path)
+                self.execute_via_external(&path).await
             } else if let Some(handler) = self
                 .use_functions
                 .then(|| self.shell.funcs().get(COMMAND_NOT_FOUND_HANDLE).cloned())
@@ -444,7 +448,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             }
         } else {
             let command_name = PathBuf::from(self.command_name.clone());
-            self.execute_via_external(command_name.as_path())
+            self.execute_via_external(command_name.as_path()).await
         }
     }
 
@@ -575,24 +579,38 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         result
     }
 
-    fn execute_via_external(self, path: &Path) -> Result<ExecutionSpawnResult, error::Error> {
+    async fn execute_via_external(self, path: &Path) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
 
-        let cmd_context = ExecutionContext {
-            shell: &mut shell,
-            command_name: self.command_name,
-            params: self.params,
-        };
+        // Offer the command to the executor capability first. If it handles the
+        // command, use its result; otherwise fall back to launching an external
+        // process. The default executor always declines, so the native path is
+        // unchanged.
+        let executor = shell.capabilities().executor.clone();
+        let request =
+            build_exec_request(&shell, &self.command_name, path, &self.params, &self.args);
+        let disposition = executor.exec(request).await?;
 
-        let resolved_path = path.to_string_lossy();
-        let result = execute_external_command(
-            cmd_context,
-            resolved_path.as_ref(),
-            self.process_group_id,
-            self.argv0.as_deref(),
-            &self.args[1..],
-        );
+        let result = match disposition {
+            caps::ExecDisposition::Handled(result) => Ok(ExecutionSpawnResult::Completed(result)),
+            caps::ExecDisposition::NotHandled => {
+                let cmd_context = ExecutionContext {
+                    shell: &mut shell,
+                    command_name: self.command_name,
+                    params: self.params,
+                };
+
+                let resolved_path = path.to_string_lossy();
+                execute_external_command(
+                    cmd_context,
+                    resolved_path.as_ref(),
+                    self.process_group_id,
+                    self.argv0.as_deref(),
+                    &self.args[1..],
+                )
+            }
+        };
 
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
@@ -602,6 +620,44 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         }
 
         result
+    }
+}
+
+/// Builds an [`caps::ExecRequest`] describing an external command, for handoff
+/// to the shell's executor capability. Mirrors the environment and argument
+/// handling that [`compose_std_command`] applies when launching a real process.
+fn build_exec_request<SE: extensions::ShellExtensions>(
+    shell: &Shell<SE>,
+    command_name: &str,
+    resolved_path: &Path,
+    params: &ExecutionParameters,
+    args: &[CommandArg],
+) -> caps::ExecRequest {
+    // Skip argv[0]; keep only string-valued arguments, as external commands do.
+    let arg_strings = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| match arg {
+            CommandArg::String(s) => Some(s.clone()),
+            CommandArg::Assignment(_) => None,
+        })
+        .collect();
+
+    // Only exported variables with a set value are passed, matching bash.
+    let env = shell
+        .env()
+        .iter_exported()
+        .filter(|(_, v)| v.value().is_set())
+        .map(|(k, v)| (k.clone(), v.value().to_cow_str(shell).into_owned()))
+        .collect();
+
+    caps::ExecRequest {
+        command_name: command_name.to_owned(),
+        resolved_path: resolved_path.to_owned(),
+        args: arg_strings,
+        env,
+        cwd: shell.working_dir().to_path_buf(),
+        fds: openfiles::OpenFiles::from(params.iter_fds(shell)),
     }
 }
 
@@ -941,5 +997,83 @@ fn try_unwrap_bare_input_redir_program(program: &ast::Program) -> Option<&ast::I
             ast::IoFileRedirectTarget::Filename(..),
         ) if fd.is_none_or(|fd| fd == openfiles::OpenFiles::STDIN_FD) => Some(redir),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::panic_in_result_fn)]
+mod tests {
+    use std::sync::Arc;
+
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::{Shell, SourceInfo, caps};
+
+    /// An executor that handles one specific resolved path and declines the rest.
+    struct SelectiveExecutor;
+
+    impl caps::Executor for SelectiveExecutor {
+        fn exec(
+            &self,
+            request: caps::ExecRequest,
+        ) -> BoxFuture<'_, Result<caps::ExecDisposition, error::Error>> {
+            Box::pin(async move {
+                if request.resolved_path.ends_with("sandboxed_tool") {
+                    // Echo the intercepted argument count back as the exit code,
+                    // proving the request was populated, then report success.
+                    Ok(caps::ExecDisposition::Handled(ExecutionResult::new(
+                        u8::try_from(request.args.len()).unwrap_or(u8::MAX),
+                    )))
+                } else {
+                    Ok(caps::ExecDisposition::NotHandled)
+                }
+            })
+        }
+    }
+
+    /// A resolved external command is offered to the executor capability, and
+    /// when the executor handles it, its result becomes the command's result.
+    #[test]
+    fn executor_intercepts_resolved_external_command() -> anyhow::Result<()> {
+        // Shell execution recurses deeply; run on a generous stack so the test
+        // thread (which defaults to ~2 MiB) does not overflow.
+        let worker = std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(run_executor_test)?;
+
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("test worker panicked"))?
+    }
+
+    fn run_executor_test() -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+
+        runtime.block_on(async {
+            let capabilities = caps::Capabilities {
+                filesystem: Arc::new(caps::NativeFileSystem),
+                executor: Arc::new(SelectiveExecutor),
+            };
+
+            let mut shell = Shell::builder().capabilities(capabilities).build().await?;
+            let params = shell.default_exec_params();
+
+            // A path-separator command reaches external execution directly.
+            shell
+                .run_string(
+                    "/usr/local/bin/sandboxed_tool one two three",
+                    &SourceInfo::default(),
+                    &params,
+                )
+                .await?;
+
+            // The executor reported three intercepted arguments as the status.
+            assert_eq!(shell.last_exit_status(), 3);
+
+            anyhow::Ok(())
+        })
     }
 }

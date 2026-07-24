@@ -328,6 +328,7 @@ impl Spec {
 
             let expansions = pattern
                 .expand(
+                    shell.filesystem(),
                     shell.working_dir(),
                     Some(&patterns::Pattern::accept_all_expand_filter),
                     &patterns::FilenameExpansionOptions::default(),
@@ -1214,7 +1215,8 @@ async fn get_file_completions(
 
     let glob = std::format!("{expanded_token}*");
 
-    let path_filter = |path: &Path| !must_be_dir || shell.absolute_path(path).is_dir();
+    let path_filter =
+        |path: &Path| !must_be_dir || shell.filesystem().is_dir(&shell.absolute_path(path));
 
     let pattern = patterns::Pattern::from(glob)
         .set_extended_globbing(shell.options().extended_globbing)
@@ -1222,6 +1224,7 @@ async fn get_file_completions(
 
     let mut completions: Vec<String> = pattern
         .expand(
+            shell.filesystem(),
             shell.working_dir(),
             Some(&path_filter),
             &patterns::FilenameExpansionOptions::default(),

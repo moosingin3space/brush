@@ -3,7 +3,7 @@ use std::{fmt::Display, io::Write, path::Path};
 
 use brush_core::{
     ExecutionResult, builtins, commands, pathsearch,
-    sys::{self, fs::PathExt},
+    sys::{self},
 };
 
 /// Directly invokes an external command, without going through typical search order.
@@ -97,7 +97,7 @@ impl CommandCommand {
         // Look in path.
         if sys::fs::contains_path_separator(command_name) {
             let candidate_path = shell.absolute_path(Path::new(command_name));
-            if candidate_path.executable() {
+            if shell.filesystem().executable(&candidate_path) {
                 Some(FoundCommand::External(
                     candidate_path.to_string_lossy().to_string(),
                 ))
@@ -114,7 +114,7 @@ impl CommandCommand {
             if use_default_path {
                 let dirs = sys::fs::get_default_standard_utils_paths();
 
-                pathsearch::search_for_executable(dirs.iter(), command_name)
+                pathsearch::search_for_executable(shell.filesystem(), dirs.iter(), command_name)
                     .next()
                     .map(|path| FoundCommand::External(path.to_string_lossy().to_string()))
             } else {

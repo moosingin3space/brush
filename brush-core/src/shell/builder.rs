@@ -105,6 +105,17 @@ impl<SE: extensions::ShellExtensions, S: shell_builder::State> ShellBuilder<SE, 
         self.vars.insert(name.into(), variable);
         self
     }
+
+    /// Sets the injectable host capabilities (e.g. a virtualized filesystem)
+    /// the shell should use.
+    ///
+    /// # Arguments
+    ///
+    /// * `capabilities` - The capabilities the shell should use.
+    pub fn capabilities(mut self, capabilities: crate::caps::Capabilities) -> Self {
+        self.injected_capabilities = Some(capabilities);
+        self
+    }
 }
 
 /// Options for creating a new shell.
@@ -139,6 +150,10 @@ pub struct CreateOptions<SE: extensions::ShellExtensions = extensions::DefaultSh
     /// Registered builtins.
     #[builder(field)]
     pub builtins: HashMap<String, builtins::Registration<SE>>,
+    /// Injectable host capabilities. When unset, the shell uses the host
+    /// platform (see [`crate::caps::Capabilities::native`]).
+    #[builder(field)]
+    pub injected_capabilities: Option<crate::caps::Capabilities>,
     /// Provides a set of variables to be initialized in the shell. If present, they
     /// are assigned *after* inherited or well-known variables are set (when applicable).
     #[builder(field)]
@@ -265,6 +280,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             parser_impl: crate::parser::ParserImpl::default(),
             key_bindings: None,
             history: None,
+            capabilities: crate::caps::Capabilities::native(),
         }
     }
 }

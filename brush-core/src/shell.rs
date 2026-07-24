@@ -145,6 +145,14 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
 
     /// History of commands executed in the shell.
     history: Option<crate::history::History>,
+
+    /// Injectable host capabilities (e.g. the filesystem the shell reads and
+    /// writes through). Defaults to the host platform.
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip, default = "crate::caps::Capabilities::native")
+    )]
+    capabilities: crate::caps::Capabilities,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -184,6 +192,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             key_bindings: self.key_bindings.clone(),
             history: self.history.clone(),
             depth: self.depth + 1,
+            capabilities: self.capabilities.clone(),
         }
     }
 }
@@ -224,6 +233,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             builtins: options.builtins,
             parser_impl: options.parser,
             key_bindings: options.key_bindings,
+            capabilities: options.injected_capabilities.unwrap_or_default(),
             ..Self::default()
         };
 
@@ -262,6 +272,25 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 }
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
+    /// Returns the shell's injectable host capabilities.
+    pub const fn capabilities(&self) -> &crate::caps::Capabilities {
+        &self.capabilities
+    }
+
+    /// Sets the shell's injectable host capabilities.
+    ///
+    /// # Arguments
+    ///
+    /// * `capabilities` - The capabilities the shell should use.
+    pub fn set_capabilities(&mut self, capabilities: crate::caps::Capabilities) {
+        self.capabilities = capabilities;
+    }
+
+    /// Returns the filesystem the shell reads and writes through.
+    pub fn filesystem(&self) -> &dyn crate::caps::FileSystem {
+        self.capabilities.filesystem.as_ref()
+    }
+
     /// Increments the interactive line offset in the shell by the indicated number
     /// of lines.
     ///

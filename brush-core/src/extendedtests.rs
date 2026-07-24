@@ -4,10 +4,7 @@ use std::path::Path;
 use crate::{
     ExecutionParameters, Shell, ShellFd, arithmetic, env, error, escape, expansion, extensions,
     namedoptions, patterns,
-    sys::{
-        fs::{MetadataExt, PathExt},
-        users,
-    },
+    sys::users,
     variables::{self, ArrayLiteral},
 };
 
@@ -79,48 +76,48 @@ pub(crate) fn apply_unary_predicate_to_str(
         ast::UnaryPredicate::StringHasZeroLength => Ok(operand.is_empty()),
         ast::UnaryPredicate::FileExists => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists())
+            Ok(shell.filesystem().exists(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsBlockSpecialFile => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_block_device())
+            Ok(shell.filesystem().exists_and_is_block_device(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsCharSpecialFile => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_char_device())
+            Ok(shell.filesystem().exists_and_is_char_device(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsDir => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.is_dir())
+            Ok(shell.filesystem().is_dir(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsRegularFile => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.is_file())
+            Ok(shell.filesystem().is_file(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsSetgid => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_setgid())
+            Ok(shell.filesystem().exists_and_is_setgid(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsSymlink => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.is_symlink())
+            Ok(shell.filesystem().is_symlink(&path))
         }
         ast::UnaryPredicate::FileExistsAndHasStickyBit => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_sticky_bit())
+            Ok(shell.filesystem().exists_and_is_sticky_bit(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsFifo => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_fifo())
+            Ok(shell.filesystem().exists_and_is_fifo(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsReadable => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.readable())
+            Ok(shell.filesystem().readable(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsNotZeroLength => {
             let path = shell.absolute_path(Path::new(operand));
-            if let Ok(metadata) = path.metadata() {
-                Ok(metadata.len() > 0)
+            if let Ok(metadata) = shell.filesystem().metadata(&path) {
+                Ok(metadata.len > 0)
             } else {
                 Ok(false)
             }
@@ -139,40 +136,40 @@ pub(crate) fn apply_unary_predicate_to_str(
         }
         ast::UnaryPredicate::FileExistsAndIsSetuid => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_setuid())
+            Ok(shell.filesystem().exists_and_is_setuid(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsWritable => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.writable())
+            Ok(shell.filesystem().writable(&path))
         }
         ast::UnaryPredicate::FileExistsAndIsExecutable => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.executable())
+            Ok(shell.filesystem().executable(&path))
         }
         ast::UnaryPredicate::FileExistsAndOwnedByEffectiveGroupId => {
             let path = shell.absolute_path(Path::new(operand));
-            if !path.exists() {
+            if !shell.filesystem().exists(&path) {
                 return Ok(false);
             }
 
-            let md = path.metadata()?;
-            Ok(md.gid() == users::get_effective_gid()?)
+            let md = shell.filesystem().metadata(&path)?;
+            Ok(md.gid == users::get_effective_gid()?)
         }
         ast::UnaryPredicate::FileExistsAndModifiedSinceLastRead => {
             error::unimp("unary extended test predicate: FileExistsAndModifiedSinceLastRead")
         }
         ast::UnaryPredicate::FileExistsAndOwnedByEffectiveUserId => {
             let path = shell.absolute_path(Path::new(operand));
-            if !path.exists() {
+            if !shell.filesystem().exists(&path) {
                 return Ok(false);
             }
 
-            let md = path.metadata()?;
-            Ok(md.uid() == users::get_effective_uid()?)
+            let md = shell.filesystem().metadata(&path)?;
+            Ok(md.uid == users::get_effective_uid()?)
         }
         ast::UnaryPredicate::FileExistsAndIsSocket => {
             let path = shell.absolute_path(Path::new(operand));
-            Ok(path.exists_and_is_socket())
+            Ok(shell.filesystem().exists_and_is_socket(&path))
         }
         ast::UnaryPredicate::ShellOptionEnabled => {
             let shopt_name = operand;
@@ -300,7 +297,9 @@ async fn apply_binary_predicate(
                     .await;
             }
 
-            left_file_is_newer_or_exists_when_right_does_not(shell, left, right)
+            Ok(left_file_is_newer_or_exists_when_right_does_not(
+                shell, left, right,
+            ))
         }
         ast::BinaryPredicate::LeftFileIsOlderOrDoesNotExistWhenRightDoes => {
             let left = expansion::basic_expand_word(shell, params, left).await?;
@@ -312,7 +311,9 @@ async fn apply_binary_predicate(
                     .await;
             }
 
-            left_file_is_older_or_does_not_exist_when_right_does(shell, left, right)
+            Ok(left_file_is_older_or_does_not_exist_when_right_does(
+                shell, left, right,
+            ))
         }
         ast::BinaryPredicate::LeftSortsBeforeRight => {
             let left = expansion::basic_expand_word(shell, params, left).await?;
@@ -483,12 +484,12 @@ pub(crate) fn apply_binary_predicate_to_strs(
         ast::BinaryPredicate::FilesReferToSameDeviceAndInodeNumbers => {
             files_refer_to_same_device_and_inode_numbers(shell, left, right)
         }
-        ast::BinaryPredicate::LeftFileIsNewerOrExistsWhenRightDoesNot => {
-            left_file_is_newer_or_exists_when_right_does_not(shell, left, right)
-        }
-        ast::BinaryPredicate::LeftFileIsOlderOrDoesNotExistWhenRightDoes => {
-            left_file_is_older_or_does_not_exist_when_right_does(shell, left, right)
-        }
+        ast::BinaryPredicate::LeftFileIsNewerOrExistsWhenRightDoesNot => Ok(
+            left_file_is_newer_or_exists_when_right_does_not(shell, left, right),
+        ),
+        ast::BinaryPredicate::LeftFileIsOlderOrDoesNotExistWhenRightDoes => Ok(
+            left_file_is_older_or_does_not_exist_when_right_does(shell, left, right),
+        ),
         ast::BinaryPredicate::LeftSortsBeforeRight => {
             // TODO(test): According to docs, should be lexicographical order of the current locale.
             Ok(left < right)
@@ -564,16 +565,19 @@ fn left_file_is_older_or_does_not_exist_when_right_does(
     shell: &Shell<impl extensions::ShellExtensions>,
     left: impl AsRef<str>,
     right: impl AsRef<str>,
-) -> Result<bool, error::Error> {
+) -> bool {
     let (l_path, r_path) = (
         shell.absolute_path(Path::new(left.as_ref())),
         shell.absolute_path(Path::new(right.as_ref())),
     );
 
-    match (l_path.metadata(), r_path.metadata()) {
-        (Ok(m1), Ok(m2)) => Ok(m1.modified()? < m2.modified()?),
-        (Err(_), Ok(_)) => Ok(true),
-        _ => Ok(false),
+    match (
+        shell.filesystem().metadata(&l_path),
+        shell.filesystem().metadata(&r_path),
+    ) {
+        (Ok(m1), Ok(m2)) => m1.modified < m2.modified,
+        (Err(_), Ok(_)) => true,
+        _ => false,
     }
 }
 
@@ -581,16 +585,19 @@ fn left_file_is_newer_or_exists_when_right_does_not(
     shell: &Shell<impl extensions::ShellExtensions>,
     left: impl AsRef<str>,
     right: impl AsRef<str>,
-) -> Result<bool, error::Error> {
+) -> bool {
     let (l_path, r_path) = (
         shell.absolute_path(Path::new(left.as_ref())),
         shell.absolute_path(Path::new(right.as_ref())),
     );
 
-    match (l_path.metadata(), r_path.metadata()) {
-        (Ok(m1), Ok(m2)) => Ok(m1.modified()? > m2.modified()?),
-        (Ok(_), Err(_)) => Ok(true),
-        _ => Ok(false),
+    match (
+        shell.filesystem().metadata(&l_path),
+        shell.filesystem().metadata(&r_path),
+    ) {
+        (Ok(m1), Ok(m2)) => m1.modified > m2.modified,
+        (Ok(_), Err(_)) => true,
+        _ => false,
     }
 }
 
@@ -604,9 +611,10 @@ fn files_refer_to_same_device_and_inode_numbers(
         shell.absolute_path(Path::new(right.as_ref())),
     );
 
-    if !l_path.readable() || !r_path.readable() {
+    if !shell.filesystem().readable(&l_path) || !shell.filesystem().readable(&r_path) {
         return Ok(false);
     }
 
-    Ok(l_path.get_device_and_inode()? == r_path.get_device_and_inode()?)
+    Ok(shell.filesystem().device_and_inode(&l_path)?
+        == shell.filesystem().device_and_inode(&r_path)?)
 }

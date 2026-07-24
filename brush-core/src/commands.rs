@@ -24,6 +24,10 @@ use crate::{
     sys, trace_categories, traps, variables,
 };
 
+/// Name of the shell function consulted when a command name cannot be
+/// resolved, mirroring bash's hook of the same name.
+const COMMAND_NOT_FOUND_HANDLE: &str = "command_not_found_handle";
+
 /// Encapsulates the result of waiting for a command to complete.
 pub enum CommandWaitResult {
     /// The command completed.
@@ -403,6 +407,29 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
 
             if let Some(path) = path {
                 self.execute_via_external(&path)
+            } else if let Some(handler) = self
+                .use_functions
+                .then(|| self.shell.funcs().get(COMMAND_NOT_FOUND_HANDLE).cloned())
+                .flatten()
+            {
+                // Before giving up, hand off to a `command_not_found_handle`
+                // function if one is defined, matching bash. The handler runs
+                // as an ordinary function with the original command line as its
+                // positional parameters ($1 is the unresolved command name).
+                //
+                // Invoking it through the normal function machinery means the
+                // usual `max_function_call_depth` limit bounds any recursion --
+                // e.g. a handler that itself runs an unresolved command -- which
+                // is the same mechanism (FUNCNEST) that bounds it in bash. No
+                // separate recursion guard is needed.
+                //
+                // `execute_via_function` treats `command_name` as the function
+                // name and `args[1..]` as the positionals, so prepend the
+                // handler name while leaving the original argv in place.
+                self.args
+                    .insert(0, CommandArg::String(COMMAND_NOT_FOUND_HANDLE.to_owned()));
+                COMMAND_NOT_FOUND_HANDLE.clone_into(&mut self.command_name);
+                self.execute_via_function(handler).await
             } else {
                 // Bash updates $_ even when the command is not found, so mirror
                 // that here before reporting the error.

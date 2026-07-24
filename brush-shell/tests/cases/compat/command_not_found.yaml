@@ -1,0 +1,65 @@
+name: "command_not_found_handle"
+# All cases are deliberately non-recursive: no handler invokes a command that
+# would itself be unresolved. This keeps the oracle (bash) and brush from
+# recursing.
+cases:
+  - name: "Handler invoked for an unresolved command"
+    stdin: |
+      command_not_found_handle() {
+        echo "handled: $1"
+      }
+      this_command_does_not_exist
+
+  - name: "Handler receives the full original argument list"
+    stdin: |
+      command_not_found_handle() {
+        echo "count=$#"
+        echo "argv=$*"
+        echo "first=$1"
+      }
+      no_such_cmd alpha beta gamma
+
+  - name: "Handler exit status becomes the command's status"
+    stdin: |
+      command_not_found_handle() {
+        return 42
+      }
+      missing_command
+      echo "status=$?"
+
+  - name: "Handler is not consulted when the command resolves as a builtin"
+    stdin: |
+      command_not_found_handle() {
+        echo "should not run"
+      }
+      echo resolved
+
+  - name: "Handler is not consulted when a function of that name exists"
+    stdin: |
+      command_not_found_handle() {
+        echo "should not run"
+      }
+      real_function() {
+        echo "real function ran"
+      }
+      real_function
+
+  - name: "Handler participates in a conditional"
+    stdin: |
+      command_not_found_handle() {
+        echo "handling $1" >&2
+        return 3
+      }
+      if missing_here; then
+        echo "unexpected success"
+      else
+        echo "handled with status $?"
+      fi
+
+  - name: "Handler output can be redirected like any command"
+    stdin: |
+      command_not_found_handle() {
+        echo "to stdout"
+        echo "to stderr" >&2
+      }
+      absent_command 2>/dev/null

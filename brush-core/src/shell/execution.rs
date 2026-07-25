@@ -82,11 +82,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let path = path.as_ref();
         tracing::debug!("sourcing: {}", path.display());
 
-        let mut options = std::fs::File::options();
-        options.read(true);
+        let options = crate::caps::OpenOptions::read_only();
 
         let opened_file: openfiles::OpenFile = self
-            .open_file(&options, path, params)
+            .open_file(options, path, params)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
 
         if opened_file.is_dir() {

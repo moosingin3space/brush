@@ -186,7 +186,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `params` - Execution parameters.
     pub(crate) fn open_file(
         &self,
-        options: &std::fs::OpenOptions,
+        options: crate::caps::OpenOptions,
         path: impl AsRef<Path>,
         params: &ExecutionParameters,
     ) -> Result<openfiles::OpenFile, std::io::Error> {

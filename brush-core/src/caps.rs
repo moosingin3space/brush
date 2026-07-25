@@ -100,6 +100,79 @@ const S_ISUID: u32 = 0o4000;
 const S_ISGID: u32 = 0o2000;
 const S_ISVTX: u32 = 0o1000;
 
+/// How a file should be opened.
+///
+/// This is a portable, *inspectable* counterpart to [`std::fs::OpenOptions`].
+/// The standard type exposes only setters -- there is no stable way to ask it
+/// what was requested -- so a [`FileSystem`] other than the native one could
+/// not act on one. The fields are public because this type is a plain
+/// description of intent with no invariants to uphold.
+///
+/// Use [`to_std`](Self::to_std) to obtain the standard type when the backing
+/// store really is the host filesystem.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// Open for reading.
+    pub read: bool,
+    /// Open for writing.
+    pub write: bool,
+    /// Write by appending to the end of the file, rather than at the current
+    /// position. Implies [`write`](Self::write).
+    pub append: bool,
+    /// Truncate the file to zero length when opening it.
+    pub truncate: bool,
+    /// Create the file if it does not already exist.
+    pub create: bool,
+    /// Create the file, failing if it already exists. Implies
+    /// [`create`](Self::create).
+    pub create_new: bool,
+}
+
+impl OpenOptions {
+    /// Returns options with every flag unset.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+        }
+    }
+
+    /// Returns options that open an existing file for reading.
+    #[must_use]
+    pub const fn read_only() -> Self {
+        Self {
+            read: true,
+            ..Self::new()
+        }
+    }
+
+    /// Returns true if the options request any form of write access.
+    #[must_use]
+    pub const fn is_writing(&self) -> bool {
+        self.write || self.append
+    }
+
+    /// Returns the equivalent [`std::fs::OpenOptions`], for backends layered
+    /// over the host filesystem.
+    #[must_use]
+    pub fn to_std(&self) -> std::fs::OpenOptions {
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(self.read)
+            .write(self.write)
+            .append(self.append)
+            .truncate(self.truncate)
+            .create(self.create)
+            .create_new(self.create_new);
+        options
+    }
+}
+
 /// A filesystem the shell reads and writes through.
 ///
 /// Implementors provide the core queries ([`metadata`](FileSystem::metadata),
@@ -121,7 +194,7 @@ pub trait FileSystem: Send + Sync {
 
     /// Opens the file at `path` with the given options, yielding an open file
     /// the shell can read from or write to.
-    fn open(&self, path: &Path, options: &std::fs::OpenOptions) -> io::Result<OpenFile>;
+    fn open(&self, path: &Path, options: OpenOptions) -> io::Result<OpenFile>;
 
     /// Returns true if the entry at `path` is readable by the current user.
     fn readable(&self, path: &Path) -> bool;
@@ -256,8 +329,8 @@ impl FileSystem for NativeFileSystem {
         Ok(entries)
     }
 
-    fn open(&self, path: &Path, options: &std::fs::OpenOptions) -> io::Result<OpenFile> {
-        options.open(path).map(OpenFile::from)
+    fn open(&self, path: &Path, options: OpenOptions) -> io::Result<OpenFile> {
+        options.to_std().open(path).map(OpenFile::from)
     }
 
     // Access checks delegate to the platform's `access(2)`-based helpers so

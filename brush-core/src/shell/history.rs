@@ -12,11 +12,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(None);
         };
 
-        let mut options = std::fs::File::options();
-        options.read(true);
+        let options = crate::caps::OpenOptions::read_only();
 
         let mut history_file =
-            self.open_file(&options, history_path, &self.default_exec_params())?;
+            self.open_file(options, history_path, &self.default_exec_params())?;
 
         // Check on the file's size.
         if let openfiles::OpenFile::File(file) = &mut history_file {

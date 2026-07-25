@@ -53,7 +53,7 @@ pub mod parser {
 
 pub use caps::{
     Capabilities, DirEntry, ExecDisposition, ExecRequest, Executor, FileSystem, FileType, Metadata,
-    NativeFileSystem, NoExecutor,
+    NativeFileSystem, NoExecutor, OpenOptions,
 };
 pub use commands::{CommandArg, ExecutionContext};
 pub use error::{BuiltinError, Error, ErrorKind};

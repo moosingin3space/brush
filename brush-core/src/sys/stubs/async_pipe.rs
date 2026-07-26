@@ -1,11 +1,11 @@
 //! Async pipe reading utilities for platforms without native pipes.
 //!
-//! The pipes on these platforms are in-memory buffers that cannot block; a read
-//! issued before the writer has produced anything reports
-//! [`std::io::ErrorKind::WouldBlock`] rather than a premature end-of-file. This
-//! wrapper is the async counterpart: because it runs in an async context it
-//! *can* wait, so it yields to the executor and retries, letting the writing
-//! task make progress in between.
+//! A [`Pipes`](crate::caps::Pipes) implementation may report
+//! [`std::io::ErrorKind::WouldBlock`] rather than waiting when its buffer is
+//! empty and a writer is still live, and the in-memory pipes these platforms
+//! use do exactly that. This wrapper is the async counterpart: because it runs
+//! in an async context it *can* wait, so it yields to the executor and retries,
+//! letting the writing task make progress in between.
 //!
 //! This matters for command substitution, which spawns the writing task and
 //! then immediately begins reading — the reader is polled first, before the
@@ -13,14 +13,14 @@
 
 use std::io::{self, Read as _};
 
-use crate::sys;
+use crate::openfiles::OpenFile;
 
 pub(crate) struct AsyncPipeReader {
-    inner: Option<sys::pipes::PipeReader>,
+    inner: Option<OpenFile>,
 }
 
 impl AsyncPipeReader {
-    pub(crate) fn new(reader: sys::pipes::PipeReader) -> io::Result<Self> {
+    pub(crate) fn new(reader: OpenFile) -> io::Result<Self> {
         Ok(Self {
             inner: Some(reader),
         })

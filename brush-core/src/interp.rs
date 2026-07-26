@@ -461,9 +461,9 @@ async fn spawn_pipeline_processes(
         pipe_writers.reserve_exact(pipeline_len - 1);
 
         for _ in 0..(pipeline_len - 1) {
-            let (reader, writer) = sys::pipes::pipe()?;
-            pipe_readers.push(Some(reader.into()));
-            pipe_writers.push(Some(writer.into()));
+            let (reader, writer) = shell.capabilities().pipes.pipe()?;
+            pipe_readers.push(Some(reader));
+            pipe_writers.push(Some(writer));
         }
         // Push `None` to the readers; it will be popped off by the *first* command, which will
         // mean that command gets its stdin from the execution parameters' current stdin.
@@ -742,13 +742,13 @@ impl Execute for ast::CoprocessCommand {
         }
 
         // Set up the pipes that we'll use to communicate with the coprocess.
-        let (stdin_reader, stdin_writer) = sys::pipes::pipe()?;
-        let (stdout_reader, stdout_writer) = sys::pipes::pipe()?;
+        let (stdin_reader, stdin_writer) = shell.capabilities().pipes.pipe()?;
+        let (stdout_reader, stdout_writer) = shell.capabilities().pipes.pipe()?;
 
         // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
         // and the write end of the coprocess's stdin.
-        let stdout_fd = shell.open_files_mut().add(stdout_reader.into())?;
-        let stdin_fd = shell.open_files_mut().add(stdin_writer.into())?;
+        let stdout_fd = shell.open_files_mut().add(stdout_reader)?;
+        let stdin_fd = shell.open_files_mut().add(stdin_writer)?;
 
         // Crete a subshell that the coprocess will own and run in.
         let mut child_shell = shell.clone();
@@ -758,10 +758,10 @@ impl Execute for ast::CoprocessCommand {
         let mut child_params = params.clone();
         child_params
             .open_files
-            .set_fd(OpenFiles::STDIN_FD, stdin_reader.into());
+            .set_fd(OpenFiles::STDIN_FD, stdin_reader);
         child_params
             .open_files
-            .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
+            .set_fd(OpenFiles::STDOUT_FD, stdout_writer);
 
         let body = self.body.clone();
         let join_handle = tokio::spawn(async move {
@@ -1842,7 +1842,7 @@ pub(crate) async fn setup_redirect(
                 io_here.doc.flatten()
             };
 
-            let f = setup_open_file_with_contents(io_here_doc.as_str())?;
+            let f = setup_open_file_with_contents(shell, io_here_doc.as_str())?;
 
             params.open_files.set_fd(fd_num, f);
         }
@@ -1854,7 +1854,7 @@ pub(crate) async fn setup_redirect(
             let mut expanded_word = expansion::basic_expand_word(shell, params, word).await?;
             expanded_word.push('\n');
 
-            let f = setup_open_file_with_contents(expanded_word.as_str())?;
+            let f = setup_open_file_with_contents(shell, expanded_word.as_str())?;
 
             params.open_files.set_fd(fd_num, f);
         }
@@ -1931,8 +1931,7 @@ fn setup_process_substitution(
     child_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
 
     // Set up pipe so we can connect to the command.
-    let (reader, writer) = sys::pipes::pipe()?;
-    let (reader, writer) = (reader.into(), writer.into());
+    let (reader, writer) = shell.capabilities().pipes.pipe()?;
 
     let target_file = match kind {
         ast::ProcessSubstitutionKind::Read => {
@@ -1969,22 +1968,28 @@ fn setup_process_substitution(
     Ok((candidate_fd_num, target_file))
 }
 
-fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Error> {
-    let (reader, mut writer) = sys::pipes::pipe()?;
+fn setup_open_file_with_contents(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    contents: &str,
+) -> Result<OpenFile, error::Error> {
+    let (reader, mut writer) = shell.capabilities().pipes.pipe()?;
 
     let bytes = contents.as_bytes();
 
+    // The whole document is written before anything reads it, so the pipe has to
+    // hold all of it at once. On Linux the buffer can simply be grown to fit;
+    // elsewhere -- and for any `Pipes` implementation whose ends are not
+    // descriptors -- this is skipped, and the implementation's own capacity is
+    // what bounds a here-document.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::os::fd::AsFd as _;
-
+    if let Ok(fd) = reader.try_borrow_as_fd() {
         let len = i32::try_from(bytes.len())
             .map_err(|_err| error::Error::from(error::ErrorKind::TooMuchData))?;
-        nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len))?;
+        nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETPIPE_SZ(len))?;
     }
 
     writer.write_all(bytes)?;
     drop(writer);
 
-    Ok(reader.into())
+    Ok(reader)
 }

@@ -900,8 +900,8 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
 
     // Set up pipe so we can read the output.
-    let (reader, writer) = sys::pipes::pipe()?;
-    params.set_fd(OpenFiles::STDOUT_FD, writer.into());
+    let (reader, writer) = shell.capabilities().pipes.pipe()?;
+    params.set_fd(OpenFiles::STDOUT_FD, writer);
 
     let mut async_reader = sys::async_pipe::AsyncPipeReader::new(reader)?;
 
@@ -1092,6 +1092,7 @@ mod tests {
                 executor: Arc::new(RecordingExecutor {
                     log: Arc::clone(&log),
                 }),
+                ..caps::Capabilities::native()
             };
 
             let mut shell = Shell::builder().capabilities(capabilities).build().await?;
@@ -1146,6 +1147,7 @@ mod tests {
             let capabilities = caps::Capabilities {
                 filesystem: Arc::new(caps::NativeFileSystem),
                 executor: Arc::new(SelectiveExecutor),
+                ..caps::Capabilities::native()
             };
 
             let mut shell = Shell::builder().capabilities(capabilities).build().await?;

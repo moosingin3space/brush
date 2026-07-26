@@ -558,6 +558,49 @@ impl Executor for NoExecutor {
     }
 }
 
+/// Creates the pipes the shell connects its own parts with.
+///
+/// A pipeline's stages, a coprocess, a process substitution, a here-document
+/// and a command substitution are all wired up with these. An embedder that
+/// runs commands somewhere the shell's own address space cannot reach --
+/// another process, or a sibling WebAssembly instance -- has to supply the
+/// pipes too, because a pipe the shell allocated privately is not something it
+/// could hand over.
+///
+/// # Reads may report `WouldBlock`
+///
+/// An implementation is *not* required to block a reader until data arrives. It
+/// may return [`io::ErrorKind::WouldBlock`] when the buffer is empty and a
+/// writer is still live, and the shell copes: an async reader yields and
+/// retries.
+///
+/// That latitude is load-bearing rather than a convenience. Command
+/// substitution spawns the writing task and then immediately begins reading, so
+/// on a single-threaded runtime the writer only runs when the reader yields --
+/// a reader that blocked instead would deadlock against a task it is itself
+/// preventing from running. An implementation whose writers always live on
+/// another thread may block safely; one whose writers may be tasks on the
+/// shell's own runtime must not.
+pub trait Pipes: Send + Sync {
+    /// Returns a connected pair, read end first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the pipe cannot be created.
+    fn pipe(&self) -> io::Result<(OpenFile, OpenFile)>;
+}
+
+/// The default [`Pipes`], backed by the platform's own pipe primitive.
+#[derive(Clone, Default)]
+pub struct NativePipes;
+
+impl Pipes for NativePipes {
+    fn pipe(&self) -> io::Result<(OpenFile, OpenFile)> {
+        let (reader, writer) = crate::sys::pipes::pipe()?;
+        Ok((reader.into(), writer.into()))
+    }
+}
+
 /// A bundle of injectable host capabilities carried by a [`Shell`](crate::Shell).
 #[derive(Clone)]
 pub struct Capabilities {
@@ -565,6 +608,8 @@ pub struct Capabilities {
     pub filesystem: Arc<dyn FileSystem>,
     /// The executor consulted before launching external commands.
     pub executor: Arc<dyn Executor>,
+    /// The source of the pipes the shell wires its own parts together with.
+    pub pipes: Arc<dyn Pipes>,
 }
 
 impl Capabilities {
@@ -574,6 +619,7 @@ impl Capabilities {
         Self {
             filesystem: Arc::new(NativeFileSystem),
             executor: Arc::new(NoExecutor),
+            pipes: Arc::new(NativePipes),
         }
     }
 }

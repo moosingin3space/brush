@@ -249,6 +249,14 @@ pub enum ExecutionSpawnResult {
     StartedProcess(processes::ChildProcess),
     /// Indicates that a task was started to handle the execution asynchronously.
     StartedTask(tokio::task::JoinHandle<Result<ExecutionResult, error::Error>>),
+    /// Indicates that an [`Executor`](crate::caps::Executor) capability started
+    /// the execution and it has not yet completed.
+    ///
+    /// Distinct from [`StartedTask`](Self::StartedTask) because it carries a
+    /// plain future rather than a `tokio::task::JoinHandle`: an executor need
+    /// not have a task runtime to spawn onto, which matters on targets where
+    /// `tokio::spawn` is unavailable.
+    StartedExec(crate::caps::PendingExec),
 }
 
 impl From<ExecutionResult> for ExecutionSpawnResult {
@@ -276,6 +284,7 @@ impl ExecutionSpawnResult {
                 let result = join_handle.await?;
                 ExecutionWaitResult::Completed(result?)
             }
+            Self::StartedExec(pending) => ExecutionWaitResult::Completed(pending.wait().await?),
         };
 
         Ok(result)
@@ -289,6 +298,11 @@ impl ExecutionSpawnResult {
                 // TODO(jobs): This isn't right.
                 let result = join_handle.await?;
                 ExecutionWaitResult::Completed(result?)
+            }
+            Self::StartedExec(pending) => {
+                // TODO(jobs): As with a started task, a pending execution has
+                // no process identity, so it cannot report having stopped.
+                ExecutionWaitResult::Completed(pending.wait().await?)
             }
         };
 

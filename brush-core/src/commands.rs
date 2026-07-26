@@ -593,7 +593,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let disposition = executor.exec(request).await?;
 
         let result = match disposition {
-            caps::ExecDisposition::Handled(result) => Ok(ExecutionSpawnResult::Completed(result)),
+            caps::ExecDisposition::Completed(result) => Ok(ExecutionSpawnResult::Completed(result)),
+            caps::ExecDisposition::Started(pending) => {
+                Ok(ExecutionSpawnResult::StartedExec(pending))
+            }
             caps::ExecDisposition::NotHandled => {
                 let cmd_context = ExecutionContext {
                     shell: &mut shell,
@@ -1022,7 +1025,7 @@ mod tests {
                 if request.resolved_path.ends_with("sandboxed_tool") {
                     // Echo the intercepted argument count back as the exit code,
                     // proving the request was populated, then report success.
-                    Ok(caps::ExecDisposition::Handled(ExecutionResult::new(
+                    Ok(caps::ExecDisposition::Completed(ExecutionResult::new(
                         u8::try_from(request.args.len()).unwrap_or(u8::MAX),
                     )))
                 } else {
@@ -1030,6 +1033,93 @@ mod tests {
                 }
             })
         }
+    }
+
+    /// An executor that starts every command without running it, recording
+    /// when each is started and when each is finally awaited.
+    struct RecordingExecutor {
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl caps::Executor for RecordingExecutor {
+        fn exec(
+            &self,
+            request: caps::ExecRequest,
+        ) -> BoxFuture<'_, Result<caps::ExecDisposition, error::Error>> {
+            let log = Arc::clone(&self.log);
+            Box::pin(async move {
+                let name = request.command_name;
+                log.lock().unwrap().push(format!("start {name}"));
+
+                // The work happens in the future, not here -- so it runs only
+                // once something awaits the pending execution.
+                Ok(caps::ExecDisposition::Started(caps::PendingExec::new(
+                    async move {
+                        log.lock().unwrap().push(format!("finish {name}"));
+                        Ok(ExecutionResult::success())
+                    },
+                )))
+            })
+        }
+    }
+
+    /// Every stage of a pipeline is started before any of them is awaited.
+    ///
+    /// This is the whole point of [`caps::ExecDisposition::Started`]: an
+    /// executor that could only return finished results would serialize the
+    /// stages, and a stage filling a pipe that nobody is draining yet would
+    /// deadlock rather than just run slowly.
+    #[test]
+    fn pipeline_stages_are_all_started_before_any_is_awaited() -> anyhow::Result<()> {
+        let worker = std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(run_started_executor_test)?;
+
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("test worker panicked"))?
+    }
+
+    fn run_started_executor_test() -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+
+        runtime.block_on(async {
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let capabilities = caps::Capabilities {
+                filesystem: Arc::new(caps::NativeFileSystem),
+                executor: Arc::new(RecordingExecutor {
+                    log: Arc::clone(&log),
+                }),
+            };
+
+            let mut shell = Shell::builder().capabilities(capabilities).build().await?;
+            let params = shell.default_exec_params();
+
+            shell
+                .run_string(
+                    "/usr/local/bin/stage_a | /usr/local/bin/stage_b",
+                    &SourceInfo::default(),
+                    &params,
+                )
+                .await?;
+
+            let entries = log.lock().unwrap().clone();
+            assert_eq!(
+                entries,
+                vec![
+                    "start /usr/local/bin/stage_a",
+                    "start /usr/local/bin/stage_b",
+                    "finish /usr/local/bin/stage_a",
+                    "finish /usr/local/bin/stage_b",
+                ],
+                "both stages must be started before either is awaited; \
+                 interleaved start/finish means the executor was serialized"
+            );
+
+            anyhow::Ok(())
+        })
     }
 
     /// A resolved external command is offered to the executor capability, and

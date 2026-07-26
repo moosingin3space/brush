@@ -466,10 +466,63 @@ pub struct ExecRequest {
     pub fds: crate::openfiles::OpenFiles,
 }
 
+/// A command an [`Executor`] has started but that has not yet finished.
+///
+/// This is what lets an executor overlap a command with the shell's own work.
+/// A pipeline starts every stage before waiting on any of them, so an executor
+/// that could only return finished results would serialize stages the shell
+/// intended to run concurrently -- and a stage writing into a pipe nobody is
+/// draining yet would deadlock rather than merely run slowly.
+///
+/// A pending execution can be waited for, and nothing else. Unlike a child
+/// process it has no process identity, so it cannot be signalled or suspended;
+/// the shell treats it the way it treats an asynchronous task rather than a
+/// job that job control can stop.
+pub struct PendingExec(
+    futures::future::BoxFuture<
+        'static,
+        Result<crate::results::ExecutionResult, crate::error::Error>,
+    >,
+);
+
+impl PendingExec {
+    /// Wraps the future that resolves once the command finishes.
+    #[must_use]
+    pub fn new(
+        future: impl std::future::Future<
+            Output = Result<crate::results::ExecutionResult, crate::error::Error>,
+        > + Send
+        + 'static,
+    ) -> Self {
+        Self(Box::pin(future))
+    }
+
+    /// Waits for the command to finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever error the executor reports for the command.
+    pub async fn wait(self) -> Result<crate::results::ExecutionResult, crate::error::Error> {
+        self.0.await
+    }
+}
+
+impl std::fmt::Debug for PendingExec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingExec").finish_non_exhaustive()
+    }
+}
+
 /// The outcome of offering a command to an [`Executor`].
 pub enum ExecDisposition {
-    /// The executor ran the command; this is its result.
-    Handled(crate::results::ExecutionResult),
+    /// The executor ran the command to completion; this is its result.
+    Completed(crate::results::ExecutionResult),
+    /// The executor started the command, which is still running.
+    ///
+    /// Prefer this to [`Completed`](Self::Completed) whenever the executor can
+    /// overlap the command with the shell's own work; see [`PendingExec`] for
+    /// why a pipeline depends on the distinction.
+    Started(PendingExec),
     /// The executor declined to run the command; the shell should fall back to
     /// launching it as an ordinary external process.
     NotHandled,
